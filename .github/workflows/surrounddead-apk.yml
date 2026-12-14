@@ -1,0 +1,65 @@
+name: SurrounDead Mobile debug APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - surrounddead
+
+permissions:
+  contents: read
+
+concurrency:
+  group: surrounddead-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debug-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # app/src/main/cpp/adrenotools is a git submodule; CMake fails without it.
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      # Same native tool setup as upstream build.yml: glslangValidator, spirv-val and
+      # the Vulkan headers (exports VULKAN_HEADERS), all required by the CMake configure step.
+      - name: Cache native shader tools
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ludashi-ci-tools
+          key: native-tools-${{ runner.os }}-${{ hashFiles('.github/scripts/prepare-native-tools.sh') }}
+
+      - name: Prepare native tools without apt
+        run: bash .github/scripts/prepare-native-tools.sh
+
+      # The stock build packages a Rust Steam library, so the Android target is needed.
+      - name: Install Rust Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Verify bundled Steam launchers
+        run: bash .github/scripts/prepare-steam-launcher.sh
+
+      # Debug build: signed with the auto-generated debug key, so no repository secrets are needed.
+      - name: Build debug APK
+        run: >-
+          bash gradlew assembleDebug --no-daemon --max-workers=2
+          -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          -Pkotlin.compiler.execution.strategy=in-process
+          --no-configuration-cache --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SurrounDead-Mobile-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
